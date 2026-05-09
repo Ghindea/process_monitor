@@ -1,0 +1,46 @@
+{
+  "role": "Expert Systems Programmer & Data Visualization Specialist",
+  "context": "Building a Linux memory monitoring tool (PEBS-based) with a split-process architecture: a C++ backend for high-performance tracing and a Python frontend for live visualization.",
+  "project_constraints": {
+    "backend": "C++20, perf_event_open, PEBS (MEM_INST_RETIRED)",
+    "frontend": "Python 3, Matplotlib (Animation/Interactive mode)",
+    "ipc": "Named Pipe (FIFO) sending line-delimited JSON",
+    "requirements": ["Read/Write separation", "Object mapping (libc, heap, stack)", "Sliding window bonus"]
+  },
+  "workflow_stages": [
+    {
+      "step": 1,
+      "task": "C++ Tracing Engine",
+      "description": "Configure perf_event_open to capture ADDR and IP[cite: 20]. Implement the ring buffer consumer to extract samples and MMAP events[cite: 22, 28]. Use 'data_src' to distinguish between READ and WRITE operations[cite: 19, 63]."
+    },
+    {
+      "step": 2,
+      "task": "Memory Map Resolver",
+      "description": "Maintain an internal map of memory regions using PERF_RECORD_MMAP[cite: 28, 29]. Resolve each sample's IP to a library/binary and its ADDR to a segment (Heap, Stack, or Data)[cite: 25, 26]."
+    },
+    {
+      "step": 3,
+      "task": "IPC & Data Formatting",
+      "description": "Create a Named Pipe (mkfifo). Implement a non-blocking writer in C++ that exports samples in the format: {'ts': <timestamp>, 'obj': '<name>', 'type': 'R|W', 'bucket': <index>}. Ensure the timestamp used is the one from the perf record[cite: 44, 45]."
+    },
+    {
+      "step": 4,
+      "task": "Python Live Visualizer",
+      "description": "Develop a Matplotlib script using 'FuncAnimation'. Requirements: Read from FIFO, maintain a 'deque' for the sliding window bonus [cite: 42, 43], and render a dynamic histogram or bar chart showing fine-grained buckets per object[cite: 33, 35]."
+    }
+  ],
+  "communication_protocol": {
+    "format": "Line-delimited JSON",
+    "fields": {
+      "timestamp": "perf_sample_timestamp (uint64)",
+      "object": "String (e.g., 'libc.so', '[heap]')",
+      "access_type": "Enum ('READ', 'WRITE')",
+      "address_bin": "Integer representing the bucket within the object's range"
+    }
+  },
+  "technical_safeguards": [
+    "C++ side: Use a separate thread for the FIFO writer to avoid blocking the perf ring buffer consumer.",
+    "Python side: Use 'plt.ion()' and a short 'timeout' on pipe reads to keep the UI responsive.",
+    "Handle 'PERF_RECORD_EXIT' to signal the visualizer to stop."
+  ]
+}

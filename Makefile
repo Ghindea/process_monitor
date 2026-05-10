@@ -5,16 +5,26 @@ LDFLAGS  = -pthread
 TRACER    = pebs_tracer
 BENCHMARK = benchmark
 
+SRC_OBJS = src/globals.o \
+           src/memmap.o \
+           src/perf_open.o \
+           src/ring_reader.o \
+           src/output.o \
+           src/main.o
+
 all: $(TRACER) $(BENCHMARK)
 
-$(TRACER): pebs_tracer.cpp
-	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
+$(TRACER): $(SRC_OBJS)
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS)
+
+src/%.o: src/%.cpp
+	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 $(BENCHMARK): benchmark.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
 
 clean:
-	rm -f $(TRACER) $(BENCHMARK) *.o
+	rm -f $(TRACER) $(BENCHMARK) src/*.o
 
 # Lower paranoid level (required for perf events on most systems)
 paranoid:

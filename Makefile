@@ -1,60 +1,35 @@
-CXX = g++
+CXX      = g++
 CXXFLAGS = -std=c++20 -Wall -Wextra -O2 -fPIC
-LDFLAGS = -pthread
+LDFLAGS  = -pthread
 
-# Targets
-TRACER = pebs_tracer
+TRACER    = pebs_tracer
 BENCHMARK = benchmark
 
-# Source files
-TRACER_SRCS = pebs_tracer.cpp
-TRACER_OBJS = $(TRACER_SRCS:.cpp=.o)
-
-BENCHMARK_SRCS = benchmark.cpp
-BENCHMARK_OBJS = $(BENCHMARK_SRCS:.cpp=.o)
-
-# Default target
 all: $(TRACER) $(BENCHMARK)
 
-$(TRACER): $(TRACER_OBJS)
-	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS)
+$(TRACER): pebs_tracer.cpp
+	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
 
-$(BENCHMARK): $(BENCHMARK_OBJS)
-	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS)
-
-%.o: %.cpp
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+$(BENCHMARK): benchmark.cpp
+	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
 
 clean:
-	rm -f $(TRACER_OBJS) $(TRACER) $(BENCHMARK_OBJS) $(BENCHMARK)
+	rm -f $(TRACER) $(BENCHMARK) *.o
 
-run-tracer: $(TRACER)
-	./$(TRACER) -- ./$(BENCHMARK) 1
+# Lower paranoid level (required for perf events on most systems)
+paranoid:
+	sudo sysctl kernel.perf_event_paranoid=1
+	@echo "perf_event_paranoid set to 1. Run 'make run' now."
 
-run-benchmark: $(BENCHMARK)
-	./$(BENCHMARK) 1
+# Run tracer + benchmark (requires paranoid <= 2)
+run: all
+	sudo ./$(TRACER) -- ./$(BENCHMARK) 1
 
-submission: clean all
-	@echo "Creating submission archive..."
-	@tar -czf pebs_tracer_submission.tar.gz \
-		pebs_tracer.cpp \
-		benchmark.cpp \
-		visualizer.py \
-		Makefile \
-		README.md \
-		QUICKSTART.md \
-		PROJECT_SUMMARY.md \
-		setup.sh \
-		test.sh
-	@echo "✓ Created pebs_tracer_submission.tar.gz"
-	@echo "Archive contents:"
-	@tar -tzf pebs_tracer_submission.tar.gz | sed 's/^/  /'
+# Run with visualizer (open in separate terminal first: make vis)
+run-all: all
+	sudo ./$(TRACER) -- ./$(BENCHMARK) 1
 
-verify: all
-	@echo "Verifying build artifacts..."
-	@test -f pebs_tracer && echo "✓ pebs_tracer executable found" || (echo "✗ pebs_tracer not found"; exit 1)
-	@test -f benchmark && echo "✓ benchmark executable found" || (echo "✗ benchmark not found"; exit 1)
-	@test -f visualizer.py && echo "✓ visualizer.py found" || (echo "✗ visualizer.py not found"; exit 1)
-	@echo "✓ All artifacts verified"
+vis:
+	python3 visualizer.py
 
-.PHONY: all clean run-tracer run-benchmark submission verify
+.PHONY: all clean paranoid run run-all vis

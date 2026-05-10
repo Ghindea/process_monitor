@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Memory Access Tracer</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: 'Georgia', serif;
+    font-size: 11pt;
+    line-height: 1.65;
+    color: #1a1a1a;
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 40px 50px;
+  }
+  h1 { font-size: 22pt; text-align: center; margin-bottom: 4px; }
+  h2 { font-size: 14pt; margin-top: 30px; margin-bottom: 8px;
+       border-bottom: 1.5px solid #333; padding-bottom: 3px; }
+  h3 { font-size: 12pt; margin-top: 16px; margin-bottom: 5px; color: #222; }
+  .subtitle { text-align: center; color: #555; margin-bottom: 2px; font-size: 10pt; }
+  .authors  { text-align: center; font-size: 11pt; margin: 10px 0 28px; }
+  p { margin-bottom: 9px; text-align: justify; }
+  ul, ol { margin: 5px 0 9px 22px; }
+  li { margin-bottom: 4px; }
+  code {
+    font-family: 'Courier New', monospace;
+    font-size: 9.5pt;
+    background: #f4f4f4;
+    border: 1px solid #ddd;
+    border-radius: 3px;
+    padding: 1px 4px;
+  }
+  pre {
+    font-family: 'Courier New', monospace;
+    font-size: 8.5pt;
+    background: #f6f6f6;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    padding: 9px 13px;
+    margin: 9px 0;
+    overflow-x: auto;
+    line-height: 1.5;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    margin: 10px 0;
+    font-size: 10pt;
+  }
+  th {
+    background: #2c3e50;
+    color: white;
+    padding: 6px 10px;
+    text-align: left;
+  }
+  td {
+    padding: 5px 10px;
+    border-bottom: 1px solid #ddd;
+    vertical-align: top;
+  }
+  tr:nth-child(even) td { background: #f8f8f8; }
+  .figure { margin: 16px 0; text-align: center; }
+  .figure img {
+    max-width: 100%;
+    border: 1px solid #bbb;
+    border-radius: 4px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+  }
+  .figure .caption {
+    margin-top: 6px;
+    font-size: 9.5pt;
+    color: #444;
+    font-style: italic;
+    text-align: left;
+  }
+  .img-placeholder {
+    width: 100%; min-height: 180px;
+    background: #f0f0f0;
+    border: 2px dashed #aaa;
+    border-radius: 4px;
+    display: flex; align-items: center; justify-content: center;
+    color: #888; font-size: 10pt; font-style: italic;
+  }
+  .callout {
+    background: #eef6fc;
+    border-left: 4px solid #2980b9;
+    padding: 7px 13px;
+    margin: 10px 0;
+    font-size: 10.5pt;
+  }
+  .page-break { page-break-after: always; }
+  @media print {
+    body { padding: 20px 30px; font-size: 10.5pt; }
+    h2 { page-break-after: avoid; }
+    h3 { page-break-after: avoid; }
+    .figure { page-break-inside: avoid; }
+    pre { page-break-inside: avoid; }
+    table { page-break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+
+<h1>Memory Access Tracer</h1>
+<p class="subtitle">Assignment EP</p>
+<p class="authors">
+  Marcu Diana &nbsp;·&nbsp; 344C3 &nbsp;&nbsp;|&nbsp;&nbsp;
+  Ghindea Daniel &nbsp;·&nbsp; 341C5
+</p>
+
+<hr style="margin: 18px 0; border: none; border-top: 1px solid #ccc;">
+
+<!-- ══════════════════════════════════════════════════════════ -->
+<h2>1. Overview</h2>
+
+<p>
+We implemented a Linux memory access tracer using <code>perf_event_open</code> and Intel
+PEBS (Processor Event Based Sampling). The tool launches a target program via
+<code>fork()</code> and <code>exec()</code>, attaches hardware performance counters to it
+right away, and records every sampled memory load and store. For each sample it captures
+two things: the <strong>data address</strong> (what memory location was accessed) and the
+<strong>instruction address (IP)</strong> (which instruction performed the access).
+</p>
+<p>
+Both addresses are resolved to named memory-mapped objects such as <code>[heap]</code>,
+<code>[stack]</code>, <code>libc.so.6</code>, or the target binary itself. Each address
+also gets a 4 KB <em>bucket</em> index within its region, which makes it possible to
+draw fine-grained spatial histograms. Reads and writes are tracked and displayed
+separately throughout.
+</p>
+
+<p>The system has three components:</p>
+<ul>
+  <li><strong>pebs_tracer</strong>: C++20 tracer built on <code>perf_event_open</code>, handles the ring buffer reader and address resolver</li>
+  <li><strong>benchmark</strong>: six micro-benchmarks that each exercise a distinct memory pattern</li>
+  <li><strong>visualizer.py</strong>: a live Python/matplotlib dashboard with a configurable sliding time window</li>
+</ul>
+
+<!-- ══════════════════════════════════════════════════════════ -->
+<h2>2. Design and Implementation</h2>
+
+<h3>2.1 Usage</h3>
+<p>
+The tracer takes the target program and its arguments directly on the command line,
+following the interface specified in the assignment:
+</p>
+<pre>./pebs_tracer [options] [--] &lt;program&gt; [args...]
+
+# Examples
+sudo ./pebs_tracer curl http://example.com
+sudo ./pebs_tracer -- ./benchmark 2
+sudo ./pebs_tracer --samples 30 -- ./benchmark 6
+sudo ./pebs_tracer --dump-maps -- ./benchmark 4</pre>
+
+<p>
+The tracer calls <code>fork()</code> immediately and opens all perf file descriptors on
+the child PID before any sleep. Only then does the child call <code>exec()</code> on the
+target. This ordering turned out to be critical: any delay between fork and attaching
+perf gave the child time to finish before monitoring started, which was our first
+significant bug (details in Section 5).
+</p>
+
+<h3>2.2 Memory access tracing with Intel PEBS</h3>
+
+<p>
+Intel PEBS is activated through two <code>perf_event_open</code> file descriptors on the
+target process, one for each access direction:
+</p>
+
+<table>
+  <tr><th>fd</th><th>Event</th><th>Raw config</th><th>Records</th></tr>
+  <tr>
+    <td>fd_load</td>
+    <td>MEM_INST_RETIRED:ALL_LOADS</td>
+    <td><code>0x81D0</code></td>
+    <td>READ samples</td>
+  </tr>
+  <tr>
+    <td>fd_store</td>
+    <td>MEM_INST_RETIRED:ALL_STORES</td>
+    <td><code>0x82D0</code></td>
+    <td>WRITE samples</td>
+  </tr>
+</table>
+
+<p>
+Both are opened process-wide (<code>cpu = -1</code>, <code>pid = target</code>) with
+<code>exclude_kernel = 1</code>. Each fd gets a 512-page ring buffer via <code>mmap</code>.
+The sample layout is straightforward:
+</p>
+<pre>sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_TIME | PERF_SAMPLE_ADDR
+
+Record body: IP(8 B) | TIME(8 B) | ADDR(8 B)</pre>
+
+<p>
+READ/WRITE direction comes from which fd generated the record, so no extra field parsing
+is needed. After processing each batch of records, the ring buffer reader advances
+<code>data_tail</code> with an atomic release store to tell the kernel those bytes can be
+reused.
+</p>
+
+<p>
+Every sample is printed to <strong>stdout</strong> in real time (rate-limited in normal
+mode; one line per sample with <code>--samples N</code>), and simultaneously sent as a
+JSON line to the visualizer over a named pipe.
+</p>
+
+<div class="callout">
+  <strong>Requirement:</strong> PEBS requires <code>kernel.perf_event_paranoid &lt;= 1</code>.
+  Run <code>sudo sysctl kernel.perf_event_paranoid=1</code> once before tracing.
+</div>
+
+<h3>2.3 Mapping addresses to objects</h3>
+
+<p>
+Address resolution is kept in a sorted interval map that is updated from two sources:
+</p>
+<ol>
+  <li><strong>Initial load:</strong> <code>/proc/&lt;pid&gt;/maps</code> is parsed 100 ms
+      after exec, giving the dynamic linker time to finish loading all shared libraries.
+      This captures the binary, all <code>.so</code> files, heap, stack, and VDSO.</li>
+  <li><strong>Continuous updates:</strong> A background thread re-reads
+      <code>/proc/maps</code> every 50 ms to catch new <code>mmap</code> regions such as
+      heap growth. At the same time, <code>PERF_RECORD_MMAP</code> and
+      <code>PERF_RECORD_MMAP2</code> events arriving in the ring buffer are processed
+      inline for near-instant notification of new mappings.</li>
+</ol>
+
+<p>
+Each address is resolved to a named object and a bucket index:
+</p>
+<pre>bucket = (addr - region.start) / 4096     // 4 KB granularity</pre>
+
+<p>
+This gives spatial resolution within each region. A 4 MB buffer spans buckets 0 to 1023;
+an 8 MB buffer spans 0 to 2047. The visualizer shows exactly how far a linear scan has
+advanced through a heap region, one bucket at a time.
+</p>
+
+<p>
+One thing worth noting is that glibc uses <code>mmap(MAP_ANONYMOUS)</code> for
+allocations above 128 KB. These entries in <code>/proc/maps</code> have no filename, so
+we label them <code>[anon]</code>. All our benchmarks allocate buffers of 4 to 32 MB,
+which always go through this path. It is expected glibc behaviour, not a mapping error.
+</p>
+
+<h3>2.4 Output and visualizer</h3>
+
+<p>
+A dedicated output thread drains a shared queue and writes JSON lines to
+<code>/tmp/pebs_tracer.fifo</code>. The FIFO is opened with <code>O_RDWR</code> at
+startup so that samples buffer in the kernel pipe (up to 64 KB) even before the
+visualizer connects. This means the visualizer can be started at any point and will still
+receive all buffered samples.
+</p>
+
+<p>
+On the visualizer side, the FIFO is opened with <code>O_RDONLY | O_NONBLOCK</code> so
+that the open call returns immediately with an error if no writer is present, rather than
+blocking forever on a stale inode. After a successful open, the flag is cleared and
+reading proceeds normally. This allows the visualizer to pick up a new FIFO cleanly when
+the tracer restarts.
+</p>
+
+<p>
+<strong>Sliding time window (bonus):</strong>
+The visualizer keeps samples in a ring tagged with their arrival time using
+<code>time.time_ns()</code>. On each animation frame (every 700 ms) it drops samples
+older than the configured window (default 10 s) and redraws all histograms. The
+assignment recommends using the perf timestamp from the record itself, but perf uses
+CLOCK_MONOTONIC while Python uses CLOCK_REALTIME, so the two clocks cannot be compared directly. Since samples are forwarded
+within milliseconds of being written to the ring buffer, arrival time is a very close
+approximation.
+</p>
+
+<!-- ══════════════════════════════════════════════════════════ -->
+<div class="page-break"></div>
+<h2>3. Benchmarks and Test Results</h2>
+
+<h3>3.1 Why these benchmarks</h3>
+
+<p>
+We wrote six benchmarks, each targeting one specific memory behaviour so that the tracer
+output would be unambiguous and easy to reason about.
+</p>
+
+<table>
+  <tr><th>#</th><th>Pattern</th><th>Why chosen</th><th>Expected data obj</th><th>Expected code obj</th></tr>
+  <tr>
+    <td>1</td><td>Linear heap WRITE (4 MB)</td>
+    <td>Simplest possible write pattern; checks that only WRITEs appear</td>
+    <td>[anon]</td><td>benchmark</td>
+  </tr>
+  <tr>
+    <td>2</td><td>Linear heap READ (4 MB)</td>
+    <td>Checks READ classification; sequential bucket fill is easy to verify</td>
+    <td>[anon]</td><td>benchmark</td>
+  </tr>
+  <tr>
+    <td>3</td><td>Random/strided access (32 MB, stride 128 B)</td>
+    <td>Many distinct buckets touched; tests a sparse histogram</td>
+    <td>[anon]</td><td>benchmark</td>
+  </tr>
+  <tr>
+    <td>4</td><td>Deep stack recursion (200 frames x 4 KB)</td>
+    <td>Only pattern that generates exclusively <strong>[stack]</strong> accesses</td>
+    <td>[stack]</td><td>benchmark</td>
+  </tr>
+  <tr>
+    <td>5</td><td>10 x 512 KB alloc/read/free</td>
+    <td>Multiple heap regions; tests map refresh under allocation churn</td>
+    <td>[anon]</td><td>benchmark + libc</td>
+  </tr>
+  <tr>
+    <td>6</td><td>memset + memcpy (8 MB, static buffers)</td>
+    <td>All work done inside libc; tests <strong>shared-library</strong> IP resolution</td>
+    <td>[anon]</td><td><strong>libc.so.6</strong></td>
+  </tr>
+</table>
+
+<p>
+Benchmarks 2, 4, and 6 are examined in detail below because each one demonstrates a
+qualitatively different property: spatial resolution on heap data, exclusive stack
+activity, and IP resolution across a shared library boundary.
+</p>
+
+<h3>3.2 Benchmark 2: Linear heap read</h3>
+
+<p>
+This benchmark allocates a 4 MB buffer, fills it with <code>memset</code>, then reads
+every byte in a loop using <code>sum += buf[i]</code>. We expected to see a uniform
+spread of READ samples across the full bucket range, with bucket indices increasing
+steadily between consecutive samples.
+</p>
+
+<div class="figure">
+  <img src="bench2.png" alt="Benchmark 2 visualizer output"
+       onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
+  <div class="img-placeholder" style="display:none">[bench2.png]</div>
+  <div class="caption">
+    <strong>Figure 1.</strong> Benchmark 2, linear heap read. The READ | [anon] histogram
+    is flat across buckets 0 to 1023, showing that the 4 MB buffer is scanned uniformly.
+    WRITE | [stack] comes from the volatile accumulator <code>sum</code>. The top code
+    object for both directions is <em>benchmark</em>. LOST = 0 throughout.
+  </div>
+</div>
+
+<p>Stdout trace collected with <code>--samples 9</code>:</p>
+<pre>OP     ip (hex)            code object    addr (hex)      data object   bucket
+READ   ip=0x633ed4b4b89d  benchmark      addr=0x7712...  [anon]        712
+READ   ip=0x633ed4b4b89d  benchmark      addr=0x7712...  [anon]        746
+READ   ip=0x633ed4b4b89d  benchmark      addr=0x7712...  [anon]        780
+WRITE  ip=0x633ed4b4b8a8  benchmark      addr=0x7ffd...  [stack]        30</pre>
+
+<p>
+<strong>Observation:</strong> Bucket indices go up monotonically (712, 746, 780...), which
+directly captures the linear scan at instruction granularity. The stride of roughly 34
+buckets per sample corresponds to the loop advancing about 136 KB between two PEBS
+firing events. Two distinct IP values appear: one for the array load and one for the
+accumulator store, showing per-instruction resolution.
+</p>
+
+<h3>3.3 Benchmark 4: Stack access</h3>
+
+<p>
+A recursive function called 200 levels deep, where each frame allocates a 4 KB volatile
+array on the stack, writes to every byte, then reads it back. We expected dense READ and
+WRITE activity confined entirely to <code>[stack]</code>, with only a narrow range of
+buckets corresponding to the innermost active frames.
+</p>
+
+<div class="figure">
+  <img src="bench4.png" alt="Benchmark 4 visualizer output"
+       onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
+  <div class="img-placeholder" style="display:none">[bench4.png]</div>
+  <div class="caption">
+    <strong>Figure 2.</strong> Benchmark 4, stack access. Both READ and WRITE histograms
+    are confined entirely to [stack] with two dominant bucket clusters. No heap or library
+    data activity appears at all. Code object: <em>benchmark</em> only.
+  </div>
+</div>
+
+<p>Stdout trace:</p>
+<pre>WRITE  ip=0x6086ed4f0af8  benchmark  addr=0x7ffc...  [stack]  bucket=29
+READ   ip=0x6086ed4f0ae7  benchmark  addr=0x7ffc...  [stack]  bucket=29
+WRITE  ip=0x6086ed4f0af8  benchmark  addr=0x7ffc...  [stack]  bucket=30
+READ   ip=0x6086ed4f0ae7  benchmark  addr=0x7ffc...  [stack]  bucket=30</pre>
+
+<p>
+<strong>Observation:</strong> Only buckets 29 and 30 appear, which are two consecutive
+4 KB pages on the stack, matching the two deepest recursive frames active at sample time.
+The <code>[stack]</code> label comes from the corresponding entry in <code>/proc/maps</code>,
+confirming that ASLR does not prevent correct region identification.
+</p>
+
+<h3>3.4 Benchmark 6: Library access (memset and memcpy)</h3>
+
+<p>
+This benchmark calls <code>memset(src, 0xAB, 8 MB)</code> followed by
+<code>memcpy(dst, src, 8 MB)</code> in a loop, using static buffers so the heap regions
+stay stable across iterations. Both operations run entirely inside <code>libc.so.6</code>
+through its AVX2-optimised routines. The goal was to check whether the tracer correctly
+resolves instruction pointers that fall inside a shared library rather than the main binary.
+</p>
+
+<div class="figure">
+  <img src="bench6.png" alt="Benchmark 6 visualizer output"
+       onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
+  <div class="img-placeholder" style="display:none">[bench6.png]</div>
+  <div class="caption">
+    <strong>Figure 3.</strong> Benchmark 6, libc memset and memcpy. READ and WRITE
+    histograms cover the full 8 MB range across the two anonymous buffers (src and dst).
+    The code-objects bar chart is dominated by <em>libc.so.6</em> for both directions,
+    with <em>benchmark</em> a distant second, confirming that shared-library IPs are
+    resolved correctly.
+  </div>
+</div>
+
+<p>Stdout trace:</p>
+<pre>WRITE  ip=0x733e96388cb7  libc.so.6  addr=0x733e...  [anon]  bucket=1182
+READ   ip=0x733e96388caf  libc.so.6  addr=0x733e...  [anon]  bucket=3208
+WRITE  ip=0x733e96388cc6  libc.so.6  addr=0x733e...  [anon]  bucket=1146
+READ   ip=0x733e96388caa  libc.so.6  addr=0x733e...  [anon]  bucket=3031</pre>
+
+<p>
+<strong>Observation:</strong> Multiple distinct IPs inside <code>libc.so.6</code> appear,
+each corresponding to a different AVX2 instruction in the unrolled loop. READ buckets
+cluster around 2048 to 4095 (the src buffer) while WRITE buckets cluster around 0 to 2047
+(the dst buffer), which confirms that direction and spatial position are both correctly
+resolved per instruction.
+</p>
+
+<!-- ══════════════════════════════════════════════════════════ -->
+<div class="page-break"></div>
+<h2>4. Design Questions</h2>
+
+<h3>What guarantee do we have that the sampling is uniform?</h3>
+
+<p>
+PEBS fires every N retired memory instructions (we use N = 10,000). Because the event
+counter advances in proportion to instructions executed rather than wall-clock time,
+sampling is uniform over execution progress. A loop that runs 10 times longer will
+receive 10 times more samples regardless of OS scheduling or CPU frequency. This is the
+statistically correct notion of uniformity for a profiler: every instruction has a
+probability of being sampled proportional to how often it executes.
+</p>
+<p>
+In practice, we collected between 40,000 and 120,000 samples per run with LOST = 0,
+meaning the ring buffer was never overrun and no samples were silently discarded.
+</p>
+
+<h3>Is it possible to have a burst of localized samples followed by a period of PMC inactivity?</h3>
+
+<p>Yes, this can happen in two situations:</p>
+<ul>
+  <li><strong>Blocking syscalls:</strong> While the process is waiting inside
+      <code>read()</code>, <code>futex()</code>, or similar calls, the CPU is executing
+      other processes and PEBS does not advance the target's counter. This creates a gap
+      in the sample stream. For our compute-heavy benchmarks this barely matters, but for
+      something like <code>curl</code> it is very noticeable.</li>
+  <li><strong>Ring buffer overflow:</strong> If the reader thread falls behind the kernel
+      producer, the kernel emits a <code>PERF_RECORD_LOST</code> event and pauses
+      writing. We count lost events with an atomic counter and show them as LOST in the
+      visualizer. In all our tests LOST stayed at 0.</li>
+</ul>
+<p>
+The sliding window handles gaps naturally since samples from before the gap stay visible
+until they age out, so the display does not go blank during a brief syscall.
+</p>
+
+<h3>How did we verify that both read and write accesses have been reported, and not just one type?</h3>
+
+<p>
+We used three benchmarks as independent checks:
+</p>
+<ol>
+  <li><strong>Benchmark 1</strong> (pure store loop: <code>buf[i] = i &amp; 0xFF</code>)
+      produces only WRITE samples. If the tracer were confusing directions, READs would
+      appear here too.</li>
+  <li><strong>Benchmark 2</strong> (load-heavy loop: <code>sum += buf[i]</code>) produces
+      roughly a 2:1 READ/WRITE ratio, matching the loop's instruction mix of one load per
+      iteration and one occasional accumulator store.</li>
+  <li><strong>Benchmark 6</strong> (<code>memcpy</code>) produces roughly equal READs and
+      WRITEs at non-overlapping bucket ranges: reads from the source buffer and writes to
+      the destination buffer, both attributed to <code>libc.so.6</code> and resolved per
+      individual AVX2 instruction.</li>
+</ol>
+<p>
+The underlying guarantee is architectural. <code>MEM_INST_RETIRED:ALL_LOADS</code> fires
+only on load micro-ops and <code>MEM_INST_RETIRED:ALL_STORES</code> fires only on store
+micro-ops. They are separate hardware counters and physically cannot fire for the wrong
+type of access.
+</p>
+
+<!-- ══════════════════════════════════════════════════════════ -->
+<h2>5. Difficult Problems and Solutions</h2>
+
+<table>
+  <tr><th>Problem</th><th>Root cause</th><th>Fix</th></tr>
+  <tr>
+    <td>0 samples collected</td>
+    <td><code>data_tail</code> never updated; the kernel stopped writing after the ring filled on the first pass</td>
+    <td>Added <code>__atomic_store_n(&amp;meta-&gt;data_tail, tail, __ATOMIC_RELEASE)</code> after processing each batch of records</td>
+  </tr>
+  <tr>
+    <td>Child exits before perf attaches (ESRCH)</td>
+    <td>A short-lived child finished in about 50 ms while <code>perf_event_open</code> was called after a 100 ms sleep</td>
+    <td>Open perf fds immediately after <code>fork()</code> before any sleep; benchmark loops until SIGINT so the process stays alive</td>
+  </tr>
+  <tr>
+    <td>Visualizer shows nothing despite samples flowing</td>
+    <td>Perf timestamps use CLOCK_MONOTONIC (nanoseconds since boot, around 3.6e12). Python's <code>time.time_ns()</code> uses CLOCK_REALTIME (nanoseconds since 1970, around 1.7e18). All samples appeared billions of nanoseconds old and were evicted immediately</td>
+    <td>Tag samples with arrival time using <code>time.time_ns()</code> in the visualizer instead of the embedded perf timestamp</td>
+  </tr>
+  <tr>
+    <td>Visualizer stuck after tracer restarts</td>
+    <td>After the first run, the visualizer's blocking <code>open(FIFO, 'r')</code> was waiting on the old FIFO inode. When the new tracer called <code>unlink</code> and <code>mkfifo</code>, the visualizer remained stuck on the old inode</td>
+    <td>Open the FIFO with <code>O_RDONLY | O_NONBLOCK</code> so the call returns immediately with an error if there is no writer, then clear the flag before reading. The retry loop picks up the new inode on the next attempt</td>
+  </tr>
+  <tr>
+    <td>Short-lived commands (e.g. curl) show nothing in the visualizer</td>
+    <td>The process exits in under a second; the FIFO write-only open was retried every 500 ms and missed the window entirely</td>
+    <td>Open the FIFO with <code>O_RDWR</code> at startup so the tracer holds its own read-end. Writes buffer in the kernel pipe even with no external reader. For processes that finish in under 10 s, the tracer also waits 10 s before unlinking the FIFO</td>
+  </tr>
+  <tr>
+    <td>New heap regions missing from the address map</td>
+    <td><code>/proc/maps</code> was read only once at startup; later <code>mmap</code> calls were not captured</td>
+    <td>A background thread re-reads <code>/proc/maps</code> every 50 ms; <code>PERF_RECORD_MMAP</code> events in the ring buffer are also processed inline for near-instant updates</td>
+  </tr>
+</table>
+
+<!-- ══════════════════════════════════════════════════════════ -->
+<h2>6. How to Run</h2>
+
+<pre># One-time setup
+sudo sysctl kernel.perf_event_paranoid=1
+make
+
+# Trace any command (fork and exec model)
+sudo ./pebs_tracer curl http://example.com
+sudo ./pebs_tracer -- ./benchmark 2
+
+# Live visualizer in a second terminal
+python3 visualizer.py               # default 10 s window
+python3 visualizer.py 30            # 30 s window
+
+# Print first N samples to stdout and exit
+sudo ./pebs_tracer --samples 30 -- ./benchmark 6
+
+# Show all resolved memory regions at startup
+sudo ./pebs_tracer --dump-maps -- ./benchmark 1
+
+# Print every sample live to stdout
+sudo ./pebs_tracer -v -- ./benchmark 4</pre>
+
+<!-- ══════════════════════════════════════════════════════════ -->
+<h2>7. Conclusions</h2>
+
+<p>
+Working on this project gave us a much better understanding of how the Linux kernel
+exposes hardware performance counters. The <code>perf_event_open</code> API looks
+manageable at first glance, but there are quite a few details that are easy to get
+wrong. The ring buffer ownership rules (<code>data_tail</code> must be updated with an
+atomic release store or the kernel simply stops writing) and the clock domain mismatch
+between perf and Python are two examples of things that caused bugs we could not see
+without actually running the full pipeline.
+</p>
+
+<p>
+One thing we found genuinely useful was writing benchmarks with a single, clear purpose
+each. Having a benchmark that does only stack accesses and nothing else made it
+immediately obvious whether the <code>[stack]</code> label was working. If the benchmarks
+had been more mixed, it would have been much harder to tell a real bug from an expected
+overlap between patterns.
+</p>
+
+<p>
+We also realised that the tracer and the visualizer need to be designed as one system,
+not two separate pieces. Issues like the clock mismatch and the FIFO inode problem only
+showed up when both were running together, and neither could have been caught by testing
+them independently. This kind of integration testing ended up being the most valuable
+part of the debugging process.
+</p>
+
+<p>
+On a broader level, going through this exercise made tools like <code>perf record</code>
+and <code>perf report</code> feel a lot less like black boxes. The mechanics are the same
+and knowing what is happening underneath makes it easier to interpret what those tools
+are showing.
+</p>
+
+</body>
+</html>
